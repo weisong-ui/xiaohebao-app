@@ -547,7 +547,7 @@ document.addEventListener('keydown',e=>{if(!document.getElementById('sh').classL
 
 const start=d=>{const h=location.hash.slice(1);if(VIEWS[h])tab=h;else if(d&&VIEWS[d.tab])tab=d.tab;location.replace('#'+tab);render()};
 start({});
-if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
+if('serviceWorker' in navigator&&location.host!=='appassets.androidplatform.net')navigator.serviceWorker.register('sw.js').catch(()=>{});
 }
 </script>
 </body>
