@@ -127,6 +127,14 @@ nav .plus{width:56px;height:56px;border-radius:50%;background:var(--acc);color:#
 .note{font-size:12px;color:var(--mute);text-align:center;margin-top:18px}
 .demo{display:flex;align-items:center;justify-content:space-between;gap:8px;background:var(--card);border-radius:14px;padding:8px 12px;font-size:13px;color:var(--mute)}
 .demo button{color:var(--deep);font-size:13px;min-height:32px}
+#cam{position:fixed;inset:0;background:#000;z-index:40;display:flex;flex-direction:column}
+#cam[hidden]{display:none}
+#cam video{flex:1;width:100%;object-fit:cover;min-height:0}
+#camErr{flex:1;color:#fff;padding:40px 24px;font-size:16px;line-height:1.7}
+#camErr button{margin-top:16px;background:#fff;color:#333;border-radius:99px;padding:10px 20px;min-height:44px}
+.cbar{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;padding:18px 24px calc(18px + env(safe-area-inset-bottom));color:#fff}
+.cbar button{color:#fff;min-height:44px;font-size:16px}
+#camShot{width:72px;height:72px;border-radius:50%;background:#fff;border:6px solid rgba(255,255,255,.4);background-clip:padding-box}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 </style>
 </head>
@@ -169,6 +177,11 @@ nav .plus{width:56px;height:56px;border-radius:50%;background:var(--acc);color:#
 <input type="file" id="fileIn" accept="image/*" capture="environment" hidden>
 <input type="file" id="albumIn" accept="image/*" hidden>
 <div class="toast" id="toast"></div>
+<div id="cam" hidden>
+  <video id="camVid" playsinline autoplay muted></video>
+  <div id="camErr" hidden></div>
+  <div class="cbar"><button id="camClose">取消</button><button id="camShot" aria-label="拍照"></button><button id="camAlbum">相册</button></div>
+</div>
 
 <svg width="0" height="0" style="position:absolute">
   <symbol id="mascot" viewBox="0 0 60 60">
@@ -232,7 +245,8 @@ function sample(){
 }
 let S;
 try{S=JSON.parse(localStorage.getItem(KEY))}catch(e){}
-if(!S||!Array.isArray(S.recs))S={recs:sample(),budget:2000,skin:'pink',name:'你',demo:true};
+if(!S||!Array.isArray(S.recs))S={recs:[],budget:2000,skin:'pink',name:'你'};
+if(S.demo||S.recs.some(r=>r.demo)){S.recs=S.recs.filter(r=>!r.demo);S.demo=false;try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}}
 const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}};
 const applySkin=()=>{document.documentElement.dataset.skin=S.skin};
 applySkin();
@@ -333,7 +347,6 @@ function me(){
   </ul></section>
   <section class="card"><ul class="list set">
     <li><span>导出账单 (CSV)</span><button class="btn" id="copyCsv">复制</button></li>
-    <li><span>重新载入示例数据</span><button class="btn" id="loadDemo">载入</button></li>
     <li><span>清空所有记录</span><button class="btn red" id="wipe">清空</button></li>
   </ul></section>`;
 }
@@ -350,8 +363,9 @@ function route(){
   const h=location.hash.slice(1);
   if(h!=='pop')pops();
   if(h!=='add')hideSheet();
+  if(h!=='cam')stopCam();
   if(VIEWS[h]&&h!==tab){tab=h;render();scrollTo(0,0)}
-  else if((h==='add'&&!document.getElementById('sh').classList.contains('open'))||(h==='pop'&&!document.querySelector('.pop'))||(!VIEWS[h]&&h!=='add'&&h!=='pop'))location.replace('#'+tab);
+  else if((h==='add'&&!document.getElementById('sh').classList.contains('open'))||(h==='pop'&&!document.querySelector('.pop'))||(h==='cam'&&$('cam').hidden)||(!VIEWS[h]&&!['add','pop','cam'].includes(h)))location.replace('#'+tab);
 }
 addEventListener('hashchange',route);
 function popOpen(w){w.classList.add('pop');document.body.appendChild(w);location.hash='pop'}
@@ -432,9 +446,9 @@ const samp=S.key?{json:async(prompt,{images,signal})=>{
 },limits:async()=>({images:true})}:null;
 function shrink(f){return new Promise(res=>{const img=new Image(),u=URL.createObjectURL(f);img.onload=()=>{const k=Math.min(1,1400/Math.max(img.width,img.height)),c=document.createElement('canvas');c.width=img.width*k;c.height=img.height*k;c.getContext('2d').drawImage(img,0,0,c.width,c.height);c.toBlob(b=>res(b||f),'image/jpeg',.85)};img.onerror=()=>res(f);img.src=u})}
 function scanDone(msg){const m=$('scanMsg');if(m){m.classList.remove('dots');m.innerHTML=msg}}
-async function onPhoto(f){
+async function onPhoto(f,swap){
   if(!f)return;
-  openSheet(null,{});
+  openSheet(null,{},swap);
   const url=URL.createObjectURL(f);draft.img=1;const my=draft;
   $('scanBox').innerHTML=`<div class="scan"><img src="${url}" alt="收据"><p class="dots" id="scanMsg">AI 正在识别收据</p></div>`;
   let ok=false;
@@ -468,6 +482,30 @@ async function onPhoto(f){
   },1200);
 }
 
+/* ---- in-page camera ---- */
+let stream=null;
+function stopCam(){if(stream){stream.getTracks().forEach(t=>t.stop());stream=null}$('cam').hidden=true}
+async function openCam(){
+  if(!navigator.mediaDevices?.getUserMedia)return $('fileIn').click();
+  $('cam').hidden=false;$('camErr').hidden=true;$('camVid').hidden=false;$('camShot').hidden=false;
+  location.hash='cam';
+  try{
+    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1920}},audio:false});
+    if($('cam').hidden){stopCam();return}
+    $('camVid').srcObject=stream;
+  }catch(e){
+    $('camVid').hidden=true;$('camShot').hidden=true;$('camErr').hidden=false;
+    const denied=e&&(e.name==='NotAllowedError'||e.name==='SecurityError');
+    $('camErr').innerHTML=(denied?'<b>相机权限没有打开</b><br>1. 点 Chrome 网址栏左边的图标 › 权限 › 相机，选「允许」。<br>2. 如果还是不行：手机「设置 › 应用 › Chrome › 权限 › 相机」选「允许」。<br>改好后回来再点一次「拍收据」。'
+      :'<b>打不开相机</b>（'+esc(e&&e.name||'未知原因')+'）<br>可以改用手机自带的相机拍。')+'<br><button id="camSys">用手机相机拍</button>';
+  }
+}
+function shoot(){
+  const v=$('camVid');if(!stream||!v.videoWidth)return;
+  const c=document.createElement('canvas');c.width=v.videoWidth;c.height=v.videoHeight;c.getContext('2d').drawImage(v,0,0);
+  c.toBlob(b=>{stopCam();onPhoto(b,true)},'image/jpeg',.9);
+}
+
 /* ---- events ---- */
 document.addEventListener('click',e=>{
   const t=e.target.closest('button,[data-id]');if(!t)return;
@@ -483,7 +521,11 @@ document.addEventListener('click',e=>{
   if(t.dataset.t){draft.t=t.dataset.t;return drawSheet()}
   switch(t.id){
     case 'navAdd':case 'manualBtn':return openSheet(null,{});
-    case 'scanBtn':return $('fileIn').click();
+    case 'scanBtn':return openCam();
+    case 'camClose':return history.back();
+    case 'camShot':return shoot();
+    case 'camAlbum':return stopCam(),$('albumIn').click();
+    case 'camSys':return $('fileIn').click();
     case 'albumBtn':return $('albumIn').click();
     case 'close':return closeSheet();
     case 'hdrSkin':{const i=SKINS.findIndex(s=>s.id===S.skin);S.skin=SKINS[(i+1)%SKINS.length].id;applySkin();save();render();return toast('换成「'+SKINS.find(s=>s.id===S.skin).n+'」')}
@@ -491,15 +533,14 @@ document.addEventListener('click',e=>{
     case 'editBudget':return ask('每月预算 (RM)',S.budget,'number',v=>{v=parseFloat(v);if(v>0){S.budget=v;save();render()}});
     case 'editKey':return ask('AI 识别密钥 (Anthropic API key)',S.key||'','password',v=>{S.key=v.trim();save();location.reload()});
     case 'editName':return ask('我的昵称',S.name,'text',v=>{v=v.trim().slice(0,12);if(v){S.name=v;save();render()}});
-    case 'loadDemo':return ask('载入示例数据','会用示例数据替换现在的所有记录。','confirm',()=>{S.recs=sample();S.demo=true;save();render();toast('已载入示例数据')});
     case 'wipe':return ask('清空所有记录','所有记录都会删除，不能恢复。','confirm',()=>{S.recs=[];S.demo=false;save();render();toast('已清空')});
     case 'copyCsv':{const csv='日期,类型,分类,金额,备注\n'+sorted(S.recs).map(r=>[r.date,r.t==='out'?'支出':'收入',CAT[r.cat]?.n,r.amt.toFixed(2),'"'+(r.note||'').replace(/"/g,'""')+'"'].join(',')).join('\n');
       navigator.clipboard?.writeText(csv).then(()=>toast('已复制，可以粘贴到表格里'),()=>toast('复制失败'));return}
   }
 });
 $('mask').onclick=closeSheet;
-$('fileIn').onchange=e=>{onPhoto(e.target.files[0]);e.target.value=''};
-$('albumIn').onchange=e=>{onPhoto(e.target.files[0]);e.target.value=''};
+$('fileIn').onchange=e=>{onPhoto(e.target.files[0],location.hash==='#cam');e.target.value=''};
+$('albumIn').onchange=e=>{onPhoto(e.target.files[0],location.hash==='#cam');e.target.value=''};
 document.addEventListener('input',e=>{if(e.target.id==='q'){q=e.target.value;const p=e.target.selectionStart;render();const n=$('q');n.focus();n.setSelectionRange(p,p)}});
 document.addEventListener('keydown',e=>{if(!document.getElementById('sh').classList.contains('open')||e.target.tagName==='INPUT')return;
   if(/^[0-9.+]$/.test(e.key))press(e.key);else if(e.key==='Backspace')press('⌫');else if(e.key==='Enter')press('完成');else if(e.key==='Escape')closeSheet()});
